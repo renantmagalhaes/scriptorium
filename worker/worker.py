@@ -78,12 +78,60 @@ def _ensure_schema(db) -> None:
                 )
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_excluded_files_path ON excluded_files (path)")
+        cur.execute("SELECT to_regclass('public.idx_excluded_files_path_trgm')")
+        if cur.fetchone()[0] is None:
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_excluded_files_path_trgm ON excluded_files USING GIN (path gin_trgm_ops)")
         db.commit()
     except psycopg2.Error as e:
         db.rollback()
         log.warning("Schema check/migration note: %s", e)
     finally:
         cur.close()
+
+
+def _record_failure(db, cur, doc_id: int, rel_path: str, prev_error_count: int, err: Exception) -> None:
+    err_msg = str(err)[:2000] if str(err) else type(err).__name__
+    new_error_count = (prev_error_count or 0) + 1
+    if isinstance(err, OCRError):
+        log.error(
+            "OCR error doc_id=%d attempt=%d/%d path=%s: %s",
+            doc_id, new_error_count, MAX_OCR_ATTEMPTS, rel_path, err,
+        )
+    else:
+        log.exception(
+            "Unexpected error doc_id=%d attempt=%d/%d path=%s",
+            doc_id, new_error_count, MAX_OCR_ATTEMPTS, rel_path,
+        )
+
+    if new_error_count >= MAX_OCR_ATTEMPTS:
+        cur.execute(
+            """
+            INSERT INTO excluded_files (path, reason, error_count, auto_added, created_at)
+            VALUES (%s, %s, %s, TRUE, NOW())
+            ON CONFLICT (path) DO UPDATE
+            SET reason      = EXCLUDED.reason,
+                error_count = EXCLUDED.error_count,
+                auto_added  = TRUE,
+                created_at  = NOW()
+            """,
+            (rel_path, err_msg, new_error_count),
+        )
+        cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+        db.commit()
+        log.warning(
+            "Auto-excluded path=%s after %d/%d failed attempts",
+            rel_path, new_error_count, MAX_OCR_ATTEMPTS,
+        )
+    else:
+        cur.execute(
+            """
+            UPDATE documents
+            SET status='error', error_detail=%s, error_count=%s, updated_at=NOW()
+            WHERE id=%s
+            """,
+            (err_msg, new_error_count, doc_id),
+        )
+        db.commit()
 
 
 # ─── Job processing ───────────────────────────────────────────────────────────
@@ -110,6 +158,8 @@ def _process(db, job: dict) -> None:
         log.warning("doc_id=%d not found (already purged?), skipping", doc_id)
         return
 
+    prev_error_count = doc["error_count"] or 0
+
     # ── Mark as processing ────────────────────────────────────────────────────
     cur.execute(
         "UPDATE documents SET status='processing', updated_at=NOW() WHERE id=%s",
@@ -121,44 +171,8 @@ def _process(db, job: dict) -> None:
     try:
         pages = extract_text(file_path, engine=OCR_ENGINE)
     except Exception as e:
-        err_msg = str(e)[:2000] if str(e) else type(e).__name__
-        new_error_count = (doc["error_count"] or 0) + 1
-        if isinstance(e, OCRError):
-            log.error("OCR error doc_id=%d attempt=%d/%d path=%s: %s",
-                      doc_id, new_error_count, MAX_OCR_ATTEMPTS, rel_path, e)
-        else:
-            log.exception("Unexpected OCR error doc_id=%d attempt=%d/%d path=%s",
-                          doc_id, new_error_count, MAX_OCR_ATTEMPTS, rel_path)
-
-        if new_error_count >= MAX_OCR_ATTEMPTS:
-            cur.execute(
-                """
-                INSERT INTO excluded_files (path, reason, error_count, auto_added, created_at)
-                VALUES (%s, %s, %s, TRUE, NOW())
-                ON CONFLICT (path) DO UPDATE
-                SET reason      = EXCLUDED.reason,
-                    error_count = EXCLUDED.error_count,
-                    auto_added  = TRUE,
-                    created_at  = NOW()
-                """,
-                (rel_path, err_msg, new_error_count),
-            )
-            cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
-            db.commit()
-            log.warning(
-                "Auto-excluded path=%s after %d/%d failed attempts",
-                rel_path, new_error_count, MAX_OCR_ATTEMPTS,
-            )
-        else:
-            cur.execute(
-                """
-                UPDATE documents
-                SET status='error', error_detail=%s, error_count=%s, updated_at=NOW()
-                WHERE id=%s
-                """,
-                (err_msg, new_error_count, doc_id),
-            )
-            db.commit()
+        db.rollback()
+        _record_failure(db, cur, doc_id, rel_path, prev_error_count, e)
         return
 
     # ── Persist extractions ───────────────────────────────────────────────────
@@ -169,31 +183,40 @@ def _process(db, job: dict) -> None:
         except OSError:
             content_hash = None
 
-    cur.execute("DELETE FROM extractions WHERE document_id = %s", (doc_id,))
+    try:
+        cur.execute("DELETE FROM extractions WHERE document_id = %s", (doc_id,))
 
-    inserted = 0
-    for page_num, text in pages:
-        if text.strip():
-            cur.execute(
-                "INSERT INTO extractions (document_id, page, text, created_at) VALUES (%s,%s,%s,NOW())",
-                (doc_id, page_num, text),
-            )
-            inserted += 1
+        inserted = 0
+        for page_num, text in pages:
+            clean_text = text.replace("\x00", "")
+            if clean_text.strip():
+                cur.execute(
+                    "INSERT INTO extractions (document_id, page, text, created_at) VALUES (%s,%s,%s,NOW())",
+                    (doc_id, page_num, clean_text),
+                )
+                inserted += 1
 
-    cur.execute(
-        """
-        UPDATE documents
-        SET status='done',
-            ocr_completed_at=NOW(),
-            error_detail=NULL,
-            error_count=0,
-            content_hash=COALESCE(content_hash, %s),
-            updated_at=NOW()
-        WHERE id=%s
-        """,
-        (content_hash, doc_id),
-    )
-    db.commit()
+        cur.execute(
+            """
+            UPDATE documents
+            SET status='done',
+                ocr_completed_at=NOW(),
+                error_detail=NULL,
+                error_count=0,
+                content_hash=COALESCE(content_hash, %s),
+                updated_at=NOW()
+            WHERE id=%s
+            """,
+            (content_hash, doc_id),
+        )
+        db.commit()
+    except psycopg2.OperationalError:
+        raise
+    except Exception as e:
+        db.rollback()
+        _record_failure(db, cur, doc_id, rel_path, prev_error_count, e)
+        return
+
     log.info("Done doc_id=%d path=%s pages=%d extractions=%d",
              doc_id, rel_path, len(pages), inserted)
 
@@ -230,6 +253,10 @@ def main() -> None:
                     break
                 except Exception:
                     log.exception("Unexpected error processing job")
+                    try:
+                        db.rollback()
+                    except Exception:
+                        pass
                     time.sleep(1)
 
             try:

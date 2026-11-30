@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
@@ -14,6 +14,7 @@ from ..schemas import (
     AdminSettings,
     ExcludedFileEntry,
     ExcludedFilesResponse,
+    ExcludedSummaryResponse,
     OrphanDoc,
     OrphansResponse,
     PurgeRequest,
@@ -168,20 +169,95 @@ async def retry_failed_jobs(
     return {"retried": len(docs)}
 
 
-@router.get("/exclusions", response_model=ExcludedFilesResponse)
-async def get_exclusions(
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@router.get("/exclusions/summary", response_model=ExcludedSummaryResponse)
+async def get_exclusions_summary(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ):
-    rows = (
+    row = (
         await db.execute(
             text("""
-                SELECT id, path, reason, error_count, auto_added, created_at
-                FROM   excluded_files
-                ORDER  BY created_at DESC, path
+                SELECT
+                    COUNT(*) AS total,
+                    COUNT(*) FILTER (WHERE auto_added) AS auto_count,
+                    COUNT(*) FILTER (WHERE NOT auto_added) AS manual_count
+                FROM excluded_files
             """)
         )
-    ).mappings().all()
+    ).mappings().one()
+    return ExcludedSummaryResponse(
+        total=int(row["total"]),
+        auto_count=int(row["auto_count"]),
+        manual_count=int(row["manual_count"]),
+    )
+
+
+@router.get("/exclusions", response_model=ExcludedFilesResponse)
+async def get_exclusions(
+    q: str | None = Query(None, max_length=500),
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+):
+    summary = (
+        await db.execute(
+            text("""
+                SELECT
+                    COUNT(*) AS total,
+                    COUNT(*) FILTER (WHERE auto_added) AS auto_count,
+                    COUNT(*) FILTER (WHERE NOT auto_added) AS manual_count
+                FROM excluded_files
+            """)
+        )
+    ).mappings().one()
+
+    search_term = q.strip() if q else ""
+    offset = max(0, (page - 1) * limit)
+
+    if search_term:
+        like_pat = f"%{_escape_like(search_term)}%"
+        filtered_total = (
+            await db.execute(
+                text("""
+                    SELECT COUNT(*)
+                    FROM   excluded_files
+                    WHERE  path ILIKE :pat ESCAPE '\\'
+                """),
+                {"pat": like_pat},
+            )
+        ).scalar() or 0
+        rows = (
+            await db.execute(
+                text("""
+                    SELECT id, path, reason, error_count, auto_added, created_at
+                    FROM   excluded_files
+                    WHERE  path ILIKE :pat ESCAPE '\\'
+                    ORDER  BY created_at DESC, path
+                    LIMIT  :limit
+                    OFFSET :offset
+                """),
+                {"pat": like_pat, "limit": limit, "offset": offset},
+            )
+        ).mappings().all()
+    else:
+        filtered_total = int(summary["total"])
+        rows = (
+            await db.execute(
+                text("""
+                    SELECT id, path, reason, error_count, auto_added, created_at
+                    FROM   excluded_files
+                    ORDER  BY created_at DESC, path
+                    LIMIT  :limit
+                    OFFSET :offset
+                """),
+                {"limit": limit, "offset": offset},
+            )
+        ).mappings().all()
 
     items = [
         ExcludedFileEntry(
@@ -194,7 +270,15 @@ async def get_exclusions(
         )
         for r in rows
     ]
-    return ExcludedFilesResponse(items=items, total=len(items))
+    return ExcludedFilesResponse(
+        items=items,
+        total=int(summary["total"]),
+        filtered_total=int(filtered_total),
+        auto_count=int(summary["auto_count"]),
+        manual_count=int(summary["manual_count"]),
+        page=page,
+        limit=limit,
+    )
 
 
 @router.post("/exclusions/remove", response_model=UnexcludeResponse)
@@ -203,18 +287,46 @@ async def remove_exclusions(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ):
-    if not body.ids:
-        return UnexcludeResponse(removed=0)
+    mode = body.mode or "ids"
+    if mode not in ("ids", "all", "auto", "manual", "pattern"):
+        raise HTTPException(status_code=400, detail="Invalid restore mode")
+
+    where_sql = ""
+    params: dict = {}
+
+    if mode == "ids":
+        if not body.ids:
+            return UnexcludeResponse(removed=0, matched=0)
+        where_sql = "WHERE id = ANY(:ids)"
+        params = {"ids": body.ids}
+    elif mode == "all":
+        where_sql = ""
+    elif mode == "auto":
+        where_sql = "WHERE auto_added = TRUE"
+    elif mode == "manual":
+        where_sql = "WHERE auto_added = FALSE"
+    elif mode == "pattern":
+        pat = (body.pattern or "").strip()
+        if not pat:
+            return UnexcludeResponse(removed=0, matched=0)
+        where_sql = "WHERE path ILIKE :pat ESCAPE '\\'"
+        params = {"pat": f"%{_escape_like(pat)}%"}
+
+    if body.dry_run:
+        matched = (
+            await db.execute(text(f"SELECT COUNT(*) FROM excluded_files {where_sql}"), params)
+        ).scalar() or 0
+        return UnexcludeResponse(removed=0, matched=int(matched))
 
     res = await db.execute(
-        text("DELETE FROM excluded_files WHERE id = ANY(:ids) RETURNING id"),
-        {"ids": body.ids},
+        text(f"DELETE FROM excluded_files {where_sql} RETURNING id"),
+        params,
     )
-    removed_ids = res.fetchall()
+    removed_count = len(res.fetchall())
     await db.commit()
 
-    if removed_ids:
+    if removed_count > 0:
         async with aioredis.from_url(settings.redis_url, decode_responses=True) as r:
             await r.lpush("scan_trigger", "1")
 
-    return UnexcludeResponse(removed=len(removed_ids))
+    return UnexcludeResponse(removed=removed_count, matched=removed_count)

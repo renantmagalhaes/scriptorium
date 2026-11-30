@@ -40,7 +40,8 @@ REDIS_URL        = os.environ["REDIS_URL"]
 SCAN_INTERVAL    = int(os.environ.get("SCAN_INTERVAL",  "300"))
 MISS_THRESHOLD   = int(os.environ.get("MISS_THRESHOLD", "2"))
 MAX_OCR_ATTEMPTS = int(os.environ.get("MAX_OCR_ATTEMPTS", "5"))
-STALE_PROCESSING_SECONDS = int(os.environ.get("STALE_PROCESSING_SECONDS", "1800"))
+STALE_PROCESSING_SECONDS = int(os.environ.get("STALE_PROCESSING_SECONDS", "600"))
+STALE_PENDING_SECONDS    = int(os.environ.get("STALE_PENDING_SECONDS",    "300"))
 # When true (default), the scanner never removes documents from the catalog
 # even if the corresponding file disappears from the corpus.
 # Use the Admin page in the UI for intentional manual cleanup.
@@ -160,6 +161,9 @@ def _ensure_schema(db) -> None:
                 )
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_excluded_files_path ON excluded_files (path)")
+        cur.execute("SELECT to_regclass('public.idx_excluded_files_path_trgm')")
+        if cur.fetchone()[0] is None:
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_excluded_files_path_trgm ON excluded_files USING GIN (path gin_trgm_ops)")
         db.commit()
     except psycopg2.Error as e:
         db.rollback()
@@ -182,6 +186,19 @@ def _run_scan(db, rdb: redis.Redis) -> None:
     # Load excluded blocklist paths so we skip them without hashing or enqueuing.
     cur.execute("SELECT path FROM excluded_files")
     excluded_paths: set[str] = {r["path"] for r in cur.fetchall()}
+
+    # Inspect Redis ocr_queue so we can recover orphaned 'pending' rows without duplicating queued jobs.
+    queued_doc_ids: set[int] = set()
+    queue_inspected = False
+    try:
+        for raw_item in rdb.lrange("ocr_queue", 0, -1):
+            try:
+                queued_doc_ids.add(int(json.loads(raw_item)["document_id"]))
+            except Exception:
+                pass
+        queue_inspected = True
+    except Exception as e:
+        log.warning("Could not inspect ocr_queue for stale pending recovery: %s", e)
 
     seen: set[str] = set()
     new_count = changed_count = retried_count = skipped_count = excluded_skipped = 0
@@ -334,6 +351,17 @@ def _run_scan(db, rdb: redis.Redis) -> None:
                         )
                         pending_jobs.append((doc_id, rel_path))
                         retried_count += 1
+                else:
+                    skipped_count += 1
+            elif status == "pending" and queue_inspected and doc_id not in queued_doc_ids and row["updated_at"] is not None:
+                age = (datetime.now(timezone.utc) - row["updated_at"]).total_seconds()
+                if age >= STALE_PENDING_SECONDS:
+                    cur.execute(
+                        "UPDATE documents SET updated_at=NOW() WHERE id=%s",
+                        (doc_id,),
+                    )
+                    pending_jobs.append((doc_id, rel_path))
+                    retried_count += 1
                 else:
                     skipped_count += 1
             else:

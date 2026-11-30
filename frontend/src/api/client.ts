@@ -100,9 +100,29 @@ export interface ExcludedFileEntry {
   created_at: string
 }
 
+export interface ExcludedSummaryResponse {
+  total: number
+  auto_count: number
+  manual_count: number
+}
+
 export interface ExcludedFilesResponse {
   items: ExcludedFileEntry[]
   total: number
+  filtered_total: number
+  auto_count: number
+  manual_count: number
+  page: number
+  limit: number
+}
+
+export type RestoreExclusionsMode = 'ids' | 'all' | 'auto' | 'manual' | 'pattern'
+
+export interface RestoreExclusionsParams {
+  ids?: number[]
+  mode?: RestoreExclusionsMode
+  pattern?: string
+  dry_run?: boolean
 }
 
 // ─── API calls ────────────────────────────────────────────────────────────────
@@ -197,11 +217,24 @@ export const fetchOrphans = () =>
 export const purgeOrphans = (ids: number[]) =>
   api.post<{ deleted: number }>('/admin/purge', { ids }).then(r => r.data)
 
-export const fetchExclusions = () =>
-  api.get<ExcludedFilesResponse>('/admin/exclusions').then(r => r.data)
+export const fetchExclusionsSummary = () =>
+  api.get<ExcludedSummaryResponse>('/admin/exclusions/summary').then(r => r.data)
 
-export const removeExclusions = (ids: number[]) =>
-  api.post<{ removed: number }>('/admin/exclusions/remove', { ids }).then(r => r.data)
+export const fetchExclusions = (q = '', page = 1, limit = 50) =>
+  api
+    .get<ExcludedFilesResponse>('/admin/exclusions', {
+      params: { q: q || undefined, page, limit },
+    })
+    .then(r => r.data)
+
+export const removeExclusions = (params: RestoreExclusionsParams | number[]) => {
+  const payload: RestoreExclusionsParams = Array.isArray(params)
+    ? { ids: params, mode: 'ids' }
+    : params
+  return api
+    .post<{ removed: number; matched: number }>('/admin/exclusions/remove', payload)
+    .then(r => r.data)
+}
 
 /** Encode a corpus-relative path for use in URLs (encode segments, keep slashes). */
 export const encPath = (path: string) =>

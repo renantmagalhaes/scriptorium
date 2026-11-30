@@ -88,4 +88,5 @@ CREATE TABLE IF NOT EXISTS excluded_files (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_excluded_files_path ON excluded_files (path);
+CREATE INDEX IF NOT EXISTS idx_excluded_files_path      ON excluded_files (path);
+CREATE INDEX IF NOT EXISTS idx_excluded_files_path_trgm ON excluded_files USING GIN (path gin_trgm_ops);

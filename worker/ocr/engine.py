@@ -238,12 +238,57 @@ def _ocrmypdf(file_path: Path) -> list[tuple[int, str]]:
 
 # ─── Plain text (.txt .csv .md etc.) ─────────────────────────────────────────
 
-def _plain_text(file_path: Path) -> list[tuple[None, str]]:
+_MAX_PLAIN_TEXT_BYTES = 20 * 1024 * 1024  # 20 MB cap to avoid memory/tsvector issues on giant dumps
+_PLAIN_CHUNK_CHARS = 200_000              # keep each extraction row under Postgres 1 MB tsvector limit
+
+
+def _plain_text(file_path: Path) -> list[tuple[int | None, str]]:
     try:
-        text = file_path.read_text(encoding="utf-8", errors="replace")
-        return [(None, text)]
+        size = file_path.stat().st_size
+        if size > _MAX_PLAIN_TEXT_BYTES:
+            raise OCRError(
+                f"Plain text file exceeds 20 MB limit ({size:,} bytes): {file_path.name}"
+            )
+        raw = file_path.read_bytes()
+    except OCRError:
+        raise
     except Exception as e:
         raise OCRError(f"Failed to read {file_path.name}: {e}") from e
+
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", errors="replace")
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        text = raw.decode("utf-8-sig", errors="replace")
+    elif b"\x00" in raw[:4096]:
+        sample = raw[:4096]
+        even = sample[0::2]
+        odd = sample[1::2]
+        odd_nuls = odd.count(0) / max(1, len(odd))
+        even_nuls = even.count(0) / max(1, len(even))
+        if odd_nuls >= 0.35 and even_nuls < 0.10:
+            text = raw.decode("utf-16-le", errors="replace")
+        elif even_nuls >= 0.35 and odd_nuls < 0.10:
+            text = raw.decode("utf-16-be", errors="replace")
+        else:
+            raise OCRError(f"File appears to be binary (contains NUL bytes): {file_path.name}")
+    else:
+        text = raw.decode("utf-8", errors="replace")
+
+    text = text.replace("\x00", "")
+
+    sample_text = text[:8192]
+    if sample_text:
+        ctrl_count = sum(1 for c in sample_text if ord(c) < 32 and c not in "\t\n\r\f\v")
+        if ctrl_count / len(sample_text) > 0.15:
+            raise OCRError(f"File appears to be binary (control characters): {file_path.name}")
+
+    if len(text) <= _PLAIN_CHUNK_CHARS:
+        return [(None, text)]
+
+    return [
+        (i // _PLAIN_CHUNK_CHARS + 1, text[i : i + _PLAIN_CHUNK_CHARS])
+        for i in range(0, len(text), _PLAIN_CHUNK_CHARS)
+    ]
 
 
 # ─── Spreadsheets ─────────────────────────────────────────────────────────────

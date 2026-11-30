@@ -114,14 +114,29 @@ class ExcludedFileEntry(BaseModel):
     created_at: datetime
 
 
+class ExcludedSummaryResponse(BaseModel):
+    total: int
+    auto_count: int
+    manual_count: int
+
+
 class ExcludedFilesResponse(BaseModel):
     items: list[ExcludedFileEntry]
     total: int
+    filtered_total: int
+    auto_count: int
+    manual_count: int
+    page: int
+    limit: int
 
 
 class UnexcludeRequest(BaseModel):
-    ids: list[int]
+    ids: list[int] = []
+    mode: str = "ids"  # "ids" | "all" | "auto" | "manual" | "pattern"
+    pattern: Optional[str] = None
+    dry_run: bool = False
 
 
 class UnexcludeResponse(BaseModel):
     removed: int
+    matched: int = 0

@@ -152,9 +152,9 @@ export default function StatusPage() {
   }
 
   const jobs: JobEntry[] = data?.jobs ?? []
-  const errorJobs = jobs.filter((j) => j.status === 'error')
-  const allErrorsOnPageSelected =
-    errorJobs.length > 0 && errorJobs.every((j) => selectedIds.has(j.id))
+  const excludableJobs = jobs.filter((j) => j.status !== 'done')
+  const allExcludableOnPageSelected =
+    excludableJobs.length > 0 && excludableJobs.every((j) => selectedIds.has(j.id))
 
   function toggleRow(id: number) {
     setSelectedIds((prev) => {
@@ -165,17 +165,17 @@ export default function StatusPage() {
     })
   }
 
-  function toggleAllErrorsOnPage() {
-    if (allErrorsOnPageSelected) {
+  function toggleAllExcludableOnPage() {
+    if (allExcludableOnPageSelected) {
       setSelectedIds((prev) => {
         const next = new Set(prev)
-        errorJobs.forEach((j) => next.delete(j.id))
+        excludableJobs.forEach((j) => next.delete(j.id))
         return next
       })
     } else {
       setSelectedIds((prev) => {
         const next = new Set(prev)
-        errorJobs.forEach((j) => next.add(j.id))
+        excludableJobs.forEach((j) => next.add(j.id))
         return next
       })
     }
@@ -194,6 +194,7 @@ export default function StatusPage() {
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['status'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-exclusions-summary'] }),
         queryClient.invalidateQueries({ queryKey: ['admin-exclusions'] }),
         queryClient.invalidateQueries({ queryKey: ['browse'] }),
       ])
@@ -398,12 +399,12 @@ export default function StatusPage() {
                     <thead className="bg-slate-50 border-b border-slate-200">
                       <tr>
                         <th className="w-10 px-3 py-2.5 text-center">
-                          {errorJobs.length > 0 && (
+                          {excludableJobs.length > 0 && (
                             <input
                               type="checkbox"
-                              checked={allErrorsOnPageSelected}
-                              onChange={toggleAllErrorsOnPage}
-                              title="Select all error files on this page"
+                              checked={allExcludableOnPageSelected}
+                              onChange={toggleAllExcludableOnPage}
+                              title="Select all non-done files on this page"
                               className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                             />
                           )}
@@ -421,6 +422,7 @@ export default function StatusPage() {
                       {jobs.map((job) => {
                         const meta = STATUS_META[job.status] ?? STATUS_META.pending
                         const isErr = job.status === 'error'
+                        const isExcludable = job.status !== 'done'
                         const isChecked = selectedIds.has(job.id)
                         return (
                           <tr
@@ -434,7 +436,7 @@ export default function StatusPage() {
                             }`}
                           >
                             <td className="px-3 py-3 text-center">
-                              {isErr ? (
+                              {isExcludable ? (
                                 <input
                                   type="checkbox"
                                   checked={isChecked}
@@ -480,7 +482,7 @@ export default function StatusPage() {
                               {formatDate(job.updated_at)}
                             </td>
                             <td className="px-4 py-3 text-right whitespace-nowrap">
-                              {isErr ? (
+                              {isExcludable ? (
                                 <button
                                   type="button"
                                   onClick={() => handleExclude({ ids: [job.id] })}
@@ -491,7 +493,7 @@ export default function StatusPage() {
                                   <Ban size={12} />
                                   Exclude
                                 </button>
-                              ) : job.status === 'done' ? (
+                              ) : (
                                 <Link
                                   to={`/docs/${job.id}/text`}
                                   className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:text-indigo-600 hover:border-indigo-600/40 transition-colors"
@@ -500,7 +502,7 @@ export default function StatusPage() {
                                   <ScrollText size={12} />
                                   Text
                                 </Link>
-                              ) : null}
+                              )}
                             </td>
                           </tr>
                         )

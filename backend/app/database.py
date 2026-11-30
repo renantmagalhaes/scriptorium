@@ -40,6 +40,15 @@ async def ensure_schema() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_excluded_files_path ON excluded_files (path)"
             ))
 
+        has_trgm_idx = (await conn.execute(
+            text("SELECT to_regclass('public.idx_excluded_files_path_trgm')")
+        )).scalar()
+        if not has_trgm_idx:
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_excluded_files_path_trgm "
+                "ON excluded_files USING GIN (path gin_trgm_ops)"
+            ))
+
 
 async def get_db():
     async with SessionLocal() as session:
