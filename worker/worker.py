@@ -38,6 +38,7 @@ DB_URL           = os.environ["DATABASE_URL"]
 REDIS_URL        = os.environ["REDIS_URL"]
 OCR_ENGINE       = os.environ.get("OCR_ENGINE", "tesseract")
 MAX_OCR_ATTEMPTS = int(os.environ.get("MAX_OCR_ATTEMPTS", "5"))
+SEARCH_VERSION_KEY = "scriptorium:search:version"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -134,9 +135,16 @@ def _record_failure(db, cur, doc_id: int, rel_path: str, prev_error_count: int, 
         db.commit()
 
 
+def _bump_search_version(rdb: redis.Redis) -> None:
+    try:
+        rdb.incr(SEARCH_VERSION_KEY)
+    except Exception as e:
+        log.warning("Failed to bump search cache version: %s", e)
+
+
 # ─── Job processing ───────────────────────────────────────────────────────────
 
-def _process(db, job: dict) -> None:
+def _process(db, rdb: redis.Redis, job: dict) -> None:
     doc_id   = job["document_id"]
     rel_path = job["path"]
     file_path = CORPUS_ROOT / rel_path
@@ -158,6 +166,7 @@ def _process(db, job: dict) -> None:
         log.warning("doc_id=%d not found (already purged?), skipping", doc_id)
         return
 
+    prev_status = doc["status"]
     prev_error_count = doc["error_count"] or 0
 
     # ── Mark as processing ────────────────────────────────────────────────────
@@ -173,6 +182,8 @@ def _process(db, job: dict) -> None:
     except Exception as e:
         db.rollback()
         _record_failure(db, cur, doc_id, rel_path, prev_error_count, e)
+        if prev_status == "done":
+            _bump_search_version(rdb)
         return
 
     # ── Persist extractions ───────────────────────────────────────────────────
@@ -215,8 +226,11 @@ def _process(db, job: dict) -> None:
     except Exception as e:
         db.rollback()
         _record_failure(db, cur, doc_id, rel_path, prev_error_count, e)
+        if prev_status == "done":
+            _bump_search_version(rdb)
         return
 
+    _bump_search_version(rdb)
     log.info("Done doc_id=%d path=%s pages=%d extractions=%d",
              doc_id, rel_path, len(pages), inserted)
 
@@ -246,7 +260,7 @@ def main() -> None:
                     job = json.loads(payload)
                     log.info("Job received: doc_id=%d path=%s",
                              job["document_id"], job["path"])
-                    _process(db, job)
+                    _process(db, rdb, job)
 
                 except psycopg2.OperationalError as e:
                     log.error("DB connection lost: %s — reconnecting", e)

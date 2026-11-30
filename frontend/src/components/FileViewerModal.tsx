@@ -576,6 +576,7 @@ export default function FileViewerModal({ path, docId, onClose }: Props) {
         ? { ...old, pages: old.pages.map((p: any) => p.id === updated.id ? updated : p) }
         : old,
     )
+    queryClient.invalidateQueries({ queryKey: ['search'] })
   }
 
   if (!path) return null

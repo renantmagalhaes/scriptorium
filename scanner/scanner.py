@@ -423,6 +423,11 @@ def _run_scan(db, rdb: redis.Redis) -> None:
             bumped += 1
 
     db.commit()
+    if purged > 0:
+        try:
+            rdb.incr("scriptorium:search:version")
+        except Exception as e:
+            log.warning("Failed to bump search cache version after purge: %s", e)
     log.info("Deletion reconciliation — purged: %d, miss_count bumped: %d", purged, bumped)
 
 

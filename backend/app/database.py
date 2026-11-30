@@ -49,6 +49,15 @@ async def ensure_schema() -> None:
                 "ON excluded_files USING GIN (path gin_trgm_ops)"
             ))
 
+        has_digits_idx = (await conn.execute(
+            text("SELECT to_regclass('public.idx_extractions_digits_trgm')")
+        )).scalar()
+        if not has_digits_idx:
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_extractions_digits_trgm "
+                "ON extractions USING GIN (regexp_replace(text, '[^0-9]', '', 'g') gin_trgm_ops)"
+            ))
+
 
 async def get_db():
     async with SessionLocal() as session:

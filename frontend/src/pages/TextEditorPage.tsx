@@ -174,6 +174,7 @@ export default function TextEditorPage() {
         ? { ...old, pages: old.pages.map(p => p.id === updated.id ? updated : p) }
         : old,
     )
+    queryClient.invalidateQueries({ queryKey: ['search'] })
   }
 
   return (

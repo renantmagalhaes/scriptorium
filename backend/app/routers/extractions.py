@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from ..auth import get_current_user
+from ..cache import bump_search_version
 from ..database import get_db
 from ..schemas import ExtractionListResponse, ExtractionPage, ExtractionUpdateRequest
 
@@ -80,4 +81,5 @@ async def update_extraction(
         raise HTTPException(status_code=404, detail="Extraction not found")
 
     await db.commit()
+    await bump_search_version()
     return ExtractionPage(**dict(row))

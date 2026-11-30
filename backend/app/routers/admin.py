@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from ..auth import get_current_user
+from ..cache import bump_search_version
 from ..config import settings
 from ..database import get_db
 from ..schemas import (
@@ -128,6 +129,7 @@ async def purge_orphans(
         {"ids": safe_ids},
     )
     await db.commit()
+    await bump_search_version()
 
     return PurgeResponse(deleted=len(safe_ids))
 

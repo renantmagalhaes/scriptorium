@@ -59,8 +59,10 @@ CREATE TABLE IF NOT EXISTS extractions (
 -- GIN index for full-text search via tsvector
 CREATE INDEX IF NOT EXISTS idx_extractions_tsv      ON extractions USING GIN (tsv);
 -- GIN trigram index for fuzzy/substring matching
-CREATE INDEX IF NOT EXISTS idx_extractions_trgm     ON extractions USING GIN (text gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS idx_extractions_doc      ON extractions (document_id);
+CREATE INDEX IF NOT EXISTS idx_extractions_trgm        ON extractions USING GIN (text gin_trgm_ops);
+-- GIN trigram index for digit-only matching (strips spaces/punctuation from numbers)
+CREATE INDEX IF NOT EXISTS idx_extractions_digits_trgm ON extractions USING GIN (regexp_replace(text, '[^0-9]', '', 'g') gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_extractions_doc         ON extractions (document_id);
 
 -- ─── updated_at trigger ───────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION _set_updated_at()

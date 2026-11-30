@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .auth import login, verify_token
+from .cache import close_cache_client
 from .database import ensure_schema
 from .routers import admin, browse, extractions, files, search, status
 
@@ -14,6 +15,7 @@ from .routers import admin, browse, extractions, files, search, status
 async def lifespan(_: FastAPI):
     await ensure_schema()
     yield
+    await close_cache_client()
 
 
 app = FastAPI(title="Scriptorium", docs_url=None, redoc_url=None, lifespan=lifespan)

@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from ..auth import get_current_user
+from ..cache import bump_search_version
 from ..config import settings
 from ..database import get_db
 from ..schemas import ExcludeRequest, ExcludeResponse, JobEntry, StatusCount, StatusResponse
@@ -126,7 +127,7 @@ async def exclude_documents(
         rows = (
             await db.execute(
                 text("""
-                    SELECT id, path, error_detail, error_count
+                    SELECT id, path, status, error_detail, error_count
                     FROM   documents
                     WHERE  id = ANY(:ids)
                 """),
@@ -138,6 +139,8 @@ async def exclude_documents(
 
     if not rows:
         return ExcludeResponse(excluded=0)
+
+    had_done = any(r.get("status") == "done" for r in rows)
 
     for r in rows:
         await db.execute(
@@ -163,5 +166,8 @@ async def exclude_documents(
         {"ids": doc_ids},
     )
     await db.commit()
+
+    if had_done:
+        await bump_search_version()
 
     return ExcludeResponse(excluded=len(rows))
