@@ -73,18 +73,55 @@ class StatusCount(BaseModel):
     count: int
 
 
-class ErrorEntry(BaseModel):
+class JobEntry(BaseModel):
     id: int
     path: str
+    status: str
     error_detail: Optional[str]
+    error_count: int
+    ocr_completed_at: Optional[datetime]
     updated_at: datetime
 
 
 class StatusResponse(BaseModel):
     counts: list[StatusCount]
-    recent_errors: list[ErrorEntry]
+    jobs: list[JobEntry]
+    total_filtered: int
     total_documents: int
     total_extractions: int
     total_errors: int
+    total_excluded: int
+    max_attempts: int
     page: int
     limit: int
+
+
+class ExcludeRequest(BaseModel):
+    ids: list[int] = []
+    exclude_all_errors: bool = False
+
+
+class ExcludeResponse(BaseModel):
+    excluded: int
+
+
+class ExcludedFileEntry(BaseModel):
+    id: int
+    path: str
+    reason: Optional[str]
+    error_count: int
+    auto_added: bool
+    created_at: datetime
+
+
+class ExcludedFilesResponse(BaseModel):
+    items: list[ExcludedFileEntry]
+    total: int
+
+
+class UnexcludeRequest(BaseModel):
+    ids: list[int]
+
+
+class UnexcludeResponse(BaseModel):
+    removed: int

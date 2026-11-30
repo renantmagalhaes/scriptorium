@@ -10,7 +10,11 @@
         const saved = localStorage.getItem('theme');
         if (saved === 'dark') {
           document.documentElement.classList.add('theme-dark');
-        } else if (saved === 'cyber') {
+        } else if (saved === 'system') {
+          if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            document.documentElement.classList.add('theme-dark');
+          }
+        } else if (saved !== 'light') {
           document.documentElement.classList.add('theme-cyber');
         }
       })();

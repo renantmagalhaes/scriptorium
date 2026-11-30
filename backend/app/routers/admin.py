@@ -10,7 +10,17 @@ from sqlalchemy import text
 from ..auth import get_current_user
 from ..config import settings
 from ..database import get_db
-from ..schemas import AdminSettings, OrphanDoc, OrphansResponse, PurgeRequest, PurgeResponse
+from ..schemas import (
+    AdminSettings,
+    ExcludedFileEntry,
+    ExcludedFilesResponse,
+    OrphanDoc,
+    OrphansResponse,
+    PurgeRequest,
+    PurgeResponse,
+    UnexcludeRequest,
+    UnexcludeResponse,
+)
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -156,3 +166,55 @@ async def retry_failed_jobs(
             )
 
     return {"retried": len(docs)}
+
+
+@router.get("/exclusions", response_model=ExcludedFilesResponse)
+async def get_exclusions(
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+):
+    rows = (
+        await db.execute(
+            text("""
+                SELECT id, path, reason, error_count, auto_added, created_at
+                FROM   excluded_files
+                ORDER  BY created_at DESC, path
+            """)
+        )
+    ).mappings().all()
+
+    items = [
+        ExcludedFileEntry(
+            id=r["id"],
+            path=r["path"],
+            reason=r["reason"],
+            error_count=r["error_count"],
+            auto_added=r["auto_added"],
+            created_at=r["created_at"],
+        )
+        for r in rows
+    ]
+    return ExcludedFilesResponse(items=items, total=len(items))
+
+
+@router.post("/exclusions/remove", response_model=UnexcludeResponse)
+async def remove_exclusions(
+    body: UnexcludeRequest,
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+):
+    if not body.ids:
+        return UnexcludeResponse(removed=0)
+
+    res = await db.execute(
+        text("DELETE FROM excluded_files WHERE id = ANY(:ids) RETURNING id"),
+        {"ids": body.ids},
+    )
+    removed_ids = res.fetchall()
+    await db.commit()
+
+    if removed_ids:
+        async with aioredis.from_url(settings.redis_url, decode_responses=True) as r:
+            await r.lpush("scan_trigger", "1")
+
+    return UnexcludeResponse(removed=len(removed_ids))

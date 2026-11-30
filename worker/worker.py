@@ -19,6 +19,7 @@ NOTE: this worker never writes to CORPUS_ROOT.  The corpus mount is
 read-only.  All OCR temp files go to /tmp (tmpfs in the container).
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -32,16 +33,57 @@ import redis
 from ocr.engine import OCRError, extract_text
 
 # ─── Configuration ────────────────────────────────────────────────────────────
-CORPUS_ROOT = Path(os.environ["CORPUS_ROOT"]).resolve()
-DB_URL      = os.environ["DATABASE_URL"]
-REDIS_URL   = os.environ["REDIS_URL"]
-OCR_ENGINE  = os.environ.get("OCR_ENGINE", "tesseract")
+CORPUS_ROOT      = Path(os.environ["CORPUS_ROOT"]).resolve()
+DB_URL           = os.environ["DATABASE_URL"]
+REDIS_URL        = os.environ["REDIS_URL"]
+OCR_ENGINE       = os.environ.get("OCR_ENGINE", "tesseract")
+MAX_OCR_ATTEMPTS = int(os.environ.get("MAX_OCR_ATTEMPTS", "5"))
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [worker] %(levelname)s %(message)s",
 )
 log = logging.getLogger("worker")
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65_536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _ensure_schema(db) -> None:
+    """Apply idempotent schema updates if worker starts before web."""
+    cur = db.cursor()
+    try:
+        cur.execute("""
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'documents' AND column_name = 'error_count'
+        """)
+        if cur.fetchone() is None:
+            cur.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS error_count INTEGER NOT NULL DEFAULT 0")
+
+        cur.execute("SELECT to_regclass('public.excluded_files')")
+        if cur.fetchone()[0] is None:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS excluded_files (
+                    id          BIGSERIAL   PRIMARY KEY,
+                    path        TEXT        UNIQUE NOT NULL,
+                    reason      TEXT,
+                    error_count INTEGER     NOT NULL DEFAULT 0,
+                    auto_added  BOOLEAN     NOT NULL DEFAULT FALSE,
+                    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_excluded_files_path ON excluded_files (path)")
+        db.commit()
+    except psycopg2.Error as e:
+        db.rollback()
+        log.warning("Schema check/migration note: %s", e)
+    finally:
+        cur.close()
 
 
 # ─── Job processing ───────────────────────────────────────────────────────────
@@ -53,7 +95,16 @@ def _process(db, job: dict) -> None:
 
     cur = db.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
 
-    cur.execute("SELECT id, status FROM documents WHERE id = %s", (doc_id,))
+    # Skip if this path is on the exclusion blocklist
+    cur.execute("SELECT 1 FROM excluded_files WHERE path = %s", (rel_path,))
+    if cur.fetchone() is not None:
+        log.info("Skipping excluded path doc_id=%d path=%s", doc_id, rel_path)
+        return
+
+    cur.execute(
+        "SELECT id, status, error_count, content_hash FROM documents WHERE id = %s",
+        (doc_id,),
+    )
     doc = cur.fetchone()
     if doc is None:
         log.warning("doc_id=%d not found (already purged?), skipping", doc_id)
@@ -69,20 +120,55 @@ def _process(db, job: dict) -> None:
     # ── Run OCR ───────────────────────────────────────────────────────────────
     try:
         pages = extract_text(file_path, engine=OCR_ENGINE)
-    except OCRError as e:
-        log.error("OCR error doc_id=%d path=%s: %s", doc_id, rel_path, e)
-        cur.execute(
-            """
-            UPDATE documents
-            SET status='error', error_detail=%s, updated_at=NOW()
-            WHERE id=%s
-            """,
-            (str(e)[:2000], doc_id),
-        )
-        db.commit()
+    except Exception as e:
+        err_msg = str(e)[:2000] if str(e) else type(e).__name__
+        new_error_count = (doc["error_count"] or 0) + 1
+        if isinstance(e, OCRError):
+            log.error("OCR error doc_id=%d attempt=%d/%d path=%s: %s",
+                      doc_id, new_error_count, MAX_OCR_ATTEMPTS, rel_path, e)
+        else:
+            log.exception("Unexpected OCR error doc_id=%d attempt=%d/%d path=%s",
+                          doc_id, new_error_count, MAX_OCR_ATTEMPTS, rel_path)
+
+        if new_error_count >= MAX_OCR_ATTEMPTS:
+            cur.execute(
+                """
+                INSERT INTO excluded_files (path, reason, error_count, auto_added, created_at)
+                VALUES (%s, %s, %s, TRUE, NOW())
+                ON CONFLICT (path) DO UPDATE
+                SET reason      = EXCLUDED.reason,
+                    error_count = EXCLUDED.error_count,
+                    auto_added  = TRUE,
+                    created_at  = NOW()
+                """,
+                (rel_path, err_msg, new_error_count),
+            )
+            cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+            db.commit()
+            log.warning(
+                "Auto-excluded path=%s after %d/%d failed attempts",
+                rel_path, new_error_count, MAX_OCR_ATTEMPTS,
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE documents
+                SET status='error', error_detail=%s, error_count=%s, updated_at=NOW()
+                WHERE id=%s
+                """,
+                (err_msg, new_error_count, doc_id),
+            )
+            db.commit()
         return
 
     # ── Persist extractions ───────────────────────────────────────────────────
+    content_hash = doc["content_hash"]
+    if content_hash is None:
+        try:
+            content_hash = _sha256(file_path)
+        except OSError:
+            content_hash = None
+
     cur.execute("DELETE FROM extractions WHERE document_id = %s", (doc_id,))
 
     inserted = 0
@@ -97,10 +183,15 @@ def _process(db, job: dict) -> None:
     cur.execute(
         """
         UPDATE documents
-        SET status='done', ocr_completed_at=NOW(), error_detail=NULL, updated_at=NOW()
+        SET status='done',
+            ocr_completed_at=NOW(),
+            error_detail=NULL,
+            error_count=0,
+            content_hash=COALESCE(content_hash, %s),
+            updated_at=NOW()
         WHERE id=%s
         """,
-        (doc_id,),
+        (content_hash, doc_id),
     )
     db.commit()
     log.info("Done doc_id=%d path=%s pages=%d extractions=%d",
@@ -110,11 +201,15 @@ def _process(db, job: dict) -> None:
 # ─── Main loop ────────────────────────────────────────────────────────────────
 
 def main() -> None:
-    log.info("OCR worker starting — engine=%s corpus=%s", OCR_ENGINE, CORPUS_ROOT)
+    log.info(
+        "OCR worker starting — engine=%s max_attempts=%d corpus=%s",
+        OCR_ENGINE, MAX_OCR_ATTEMPTS, CORPUS_ROOT,
+    )
 
     while True:
         try:
             db  = psycopg2.connect(DB_URL)
+            _ensure_schema(db)
             rdb = redis.from_url(REDIS_URL, decode_responses=True)
             log.info("Connected to DB and Redis")
 

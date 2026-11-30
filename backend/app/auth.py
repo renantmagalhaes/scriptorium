@@ -1,3 +1,4 @@
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
@@ -12,7 +13,10 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 
 def _verify_credentials(username: str, password: str) -> bool:
-    return username == settings.ui_username and password == settings.ui_password
+    return (
+        hmac.compare_digest(username, settings.ui_username)
+        and hmac.compare_digest(password, settings.ui_password)
+    )
 
 
 def _create_token(subject: str) -> str:
@@ -61,3 +65,7 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return TokenResponse(access_token=_create_token(form_data.username))
+
+
+async def verify_token(user: Annotated[str, Depends(get_current_user)]) -> dict:
+    return {"username": user}

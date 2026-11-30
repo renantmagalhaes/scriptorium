@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     redis_url: str
     corpus_root: str = "/corpus"
     preserve_catalog: bool = True
+    max_ocr_attempts: int = 5
     ui_username: str
     ui_password: str
     secret_key: str

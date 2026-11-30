@@ -11,13 +11,35 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (r) => r,
   (error) => {
-    if (error.response?.status === 401) {
+    const url = error.config?.url ?? ''
+    if (error.response?.status === 401 && !url.includes('/auth/login')) {
       localStorage.removeItem('token')
-      window.location.href = '/login'
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login'
+      }
     }
     return Promise.reject(error)
   },
 )
+
+/** Client-side check that a JWT exists, is structurally valid, and has not expired. */
+export function isTokenValid(token: string | null): boolean {
+  if (!token) return false
+  try {
+    const parts = token.split('.')
+    if (parts.length !== 3) return false
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=')
+    const payload = JSON.parse(atob(padded)) as { exp?: number }
+    if (typeof payload.exp !== 'number') return false
+    return payload.exp * 1000 > Date.now()
+  } catch {
+    return false
+  }
+}
+
+export const verifyAuth = () =>
+  api.get<{ username: string }>('/auth/verify').then((r) => r.data)
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -39,26 +61,48 @@ export interface SearchResponse {
   limit: number
 }
 
+export type DocStatus = 'done' | 'pending' | 'processing' | 'error'
+
 export interface StatusCount {
-  status: string
+  status: DocStatus | string
   count: number
 }
 
-export interface ErrorEntry {
+export interface JobEntry {
   id: number
   path: string
+  status: DocStatus
   error_detail: string | null
+  error_count: number
+  ocr_completed_at: string | null
   updated_at: string
 }
 
 export interface StatusResponse {
   counts: StatusCount[]
-  recent_errors: ErrorEntry[]
+  jobs: JobEntry[]
+  total_filtered: number
   total_documents: number
   total_extractions: number
   total_errors: number
+  total_excluded: number
+  max_attempts: number
   page: number
   limit: number
+}
+
+export interface ExcludedFileEntry {
+  id: number
+  path: string
+  reason: string | null
+  error_count: number
+  auto_added: boolean
+  created_at: string
+}
+
+export interface ExcludedFilesResponse {
+  items: ExcludedFileEntry[]
+  total: number
 }
 
 // ─── API calls ────────────────────────────────────────────────────────────────
@@ -97,8 +141,15 @@ export const searchDocs = (q: string, page = 1, limit = 20, signal?: AbortSignal
     .get<SearchResponse>('/search', { params: { q, page, limit }, signal })
     .then((r) => r.data)
 
-export const fetchStatus = (page = 1, limit = 50) =>
-  api.get<StatusResponse>('/status', { params: { page, limit } }).then((r) => r.data)
+export const fetchStatus = (statuses: DocStatus[], page = 1, limit = 50) =>
+  api
+    .get<StatusResponse>('/status', {
+      params: { statuses: statuses.join(','), page, limit },
+    })
+    .then((r) => r.data)
+
+export const excludeDocuments = (params: { ids?: number[]; exclude_all_errors?: boolean }) =>
+  api.post<{ excluded: number }>('/status/exclude', params).then((r) => r.data)
 
 export const fetchBrowse = () =>
   api.get<BrowseResponse>('/browse').then((r) => r.data)
@@ -145,6 +196,12 @@ export const fetchOrphans = () =>
 
 export const purgeOrphans = (ids: number[]) =>
   api.post<{ deleted: number }>('/admin/purge', { ids }).then(r => r.data)
+
+export const fetchExclusions = () =>
+  api.get<ExcludedFilesResponse>('/admin/exclusions').then(r => r.data)
+
+export const removeExclusions = (ids: number[]) =>
+  api.post<{ removed: number }>('/admin/exclusions/remove', { ids }).then(r => r.data)
 
 /** Encode a corpus-relative path for use in URLs (encode segments, keep slashes). */
 export const encPath = (path: string) =>

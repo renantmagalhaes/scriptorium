@@ -25,11 +25,13 @@ to CORPUS_ROOT or any NFS-mounted path.
 """
 
 import logging
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 
 log = logging.getLogger("ocr.engine")
+OCR_LANGUAGES = os.environ.get("OCR_LANGUAGES", "por+deu+eng")
 
 # ─── Extension groups ─────────────────────────────────────────────────────────
 
@@ -84,7 +86,7 @@ def _tesseract(file_path: Path) -> list[tuple[None, str]]:
         from PIL import Image
 
         with Image.open(file_path) as img:
-            text = pytesseract.image_to_string(img)
+            text = pytesseract.image_to_string(img, lang=OCR_LANGUAGES, timeout=120)
         return [(None, text)]
     except Exception as e:
         raise OCRError(f"Tesseract failed on {file_path.name}: {e}") from e
@@ -93,12 +95,20 @@ def _tesseract(file_path: Path) -> list[tuple[None, str]]:
 # ─── PDFs — OCRmyPDF + pdftotext ─────────────────────────────────────────────
 
 def _pdf_to_pages(pdf_path: Path, timeout: int = 120) -> list[tuple[int, str]]:
-    proc = subprocess.run(
-        ["pdftotext", "-layout", str(pdf_path), "-"],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    try:
+        proc = subprocess.run(
+            ["pdftotext", "-layout", str(pdf_path), "-"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise OCRError(f"pdftotext timed out after {timeout}s on {pdf_path.name}") from e
+    except OSError as e:
+        raise OCRError(f"pdftotext failed to run on {pdf_path.name}: {e}") from e
+
     if proc.returncode != 0:
         raise OCRError(
             f"pdftotext failed (rc={proc.returncode}): {proc.stderr[:500]}")
@@ -137,13 +147,20 @@ def _pdf_via_render_ocr(file_path: Path) -> list[tuple[int, str]]:
     from PIL import Image
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        proc = subprocess.run(
-            ["pdftoppm", "-png", "-r", "200", str(file_path), f"{tmpdir}/page"],
-            capture_output=True,
-            timeout=300,
-        )
+        try:
+            proc = subprocess.run(
+                ["pdftoppm", "-png", "-r", "200", str(file_path), f"{tmpdir}/page"],
+                capture_output=True,
+                timeout=300,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise OCRError(f"pdftoppm timed out after 300s on {file_path.name}") from e
+        except OSError as e:
+            raise OCRError(f"pdftoppm failed to run on {file_path.name}: {e}") from e
+
         if proc.returncode != 0:
-            raise OCRError(f"pdftoppm failed: {proc.stderr[:300]}")
+            stderr = proc.stderr.decode("utf-8", errors="replace") if isinstance(proc.stderr, bytes) else proc.stderr
+            raise OCRError(f"pdftoppm failed: {stderr[:300]}")
 
         pages: list[tuple[int, str]] = []
         for img_path in sorted(Path(tmpdir).glob("page-*.png")):
@@ -153,7 +170,7 @@ def _pdf_via_render_ocr(file_path: Path) -> list[tuple[int, str]]:
                 page_num = len(pages) + 1
             try:
                 with Image.open(img_path) as img:
-                    text = pytesseract.image_to_string(img, lang="por+deu+eng")
+                    text = pytesseract.image_to_string(img, lang=OCR_LANGUAGES, timeout=120)
                 if text.strip():
                     pages.append((page_num, text.strip()))
             except Exception as e:
@@ -191,7 +208,7 @@ def _ocrmypdf(file_path: Path) -> list[tuple[int, str]]:
                 log.warning("ocrmypdf failed on %s: %s. Falling back to direct text extraction.", file_path.name, e)
                 try:
                     pages = _pdf_to_pages(file_path)
-                    if pages:
+                    if pages and any(text.strip() for _, text in pages):
                         return pages
                 except Exception:
                     pass
@@ -232,6 +249,7 @@ def _plain_text(file_path: Path) -> list[tuple[None, str]]:
 # ─── Spreadsheets ─────────────────────────────────────────────────────────────
 
 def _extract_xlsx(file_path: Path) -> list[tuple[int, str]]:
+    wb = None
     try:
         from openpyxl import load_workbook
 
@@ -246,10 +264,15 @@ def _extract_xlsx(file_path: Path) -> list[tuple[int, str]]:
                     lines.append(line)
             if lines:
                 results.append((sheet_idx, "\n".join(lines)))
-        wb.close()
         return results
     except Exception as e:
         raise OCRError(f"Failed to read xlsx {file_path.name}: {e}") from e
+    finally:
+        if wb is not None:
+            try:
+                wb.close()
+            except Exception:
+                pass
 
 
 def _extract_xls(file_path: Path) -> list[tuple[int, str]]:
@@ -347,6 +370,14 @@ def extract_text(
 
     Raises OCRError on failure or unsupported extension.
     """
+    try:
+        if not file_path.exists() or not file_path.is_file():
+            raise OCRError(f"File not found: {file_path.name}")
+        if file_path.stat().st_size == 0:
+            raise OCRError(f"File is empty (0 bytes): {file_path.name}")
+    except OSError as e:
+        raise OCRError(f"Cannot access {file_path.name}: {e}") from e
+
     ext = file_path.suffix.lower()
 
     if ext == PDF_EXTENSION:

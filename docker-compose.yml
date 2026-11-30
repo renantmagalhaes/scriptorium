@@ -58,12 +58,13 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB:-scriptorium}
-      REDIS_URL:    redis://:${REDIS_PASSWORD}@redis:6379/0
-      CORPUS_ROOT:  /corpus
-      UI_USERNAME:  ${UI_USERNAME:?UI_USERNAME required}
-      UI_PASSWORD:  ${UI_PASSWORD:?UI_PASSWORD required}
-      SECRET_KEY:   ${SECRET_KEY:?SECRET_KEY required}
+      DATABASE_URL:     postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB:-scriptorium}
+      REDIS_URL:        redis://:${REDIS_PASSWORD}@redis:6379/0
+      CORPUS_ROOT:      /corpus
+      MAX_OCR_ATTEMPTS: ${MAX_OCR_ATTEMPTS:-5}
+      UI_USERNAME:      ${UI_USERNAME:?UI_USERNAME required}
+      UI_PASSWORD:      ${UI_PASSWORD:?UI_PASSWORD required}
+      SECRET_KEY:       ${SECRET_KEY:?SECRET_KEY required}
     volumes:
       - ${CORPUS_PATH:?CORPUS_PATH required}:/corpus:ro
     ports:
@@ -93,8 +94,9 @@ services:
       DATABASE_URL:   postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB:-scriptorium}
       REDIS_URL:      redis://:${REDIS_PASSWORD}@redis:6379/0
       CORPUS_ROOT:    /corpus
-      SCAN_INTERVAL:  ${SCAN_INTERVAL:-300}
-      MISS_THRESHOLD: ${MISS_THRESHOLD:-2}
+      SCAN_INTERVAL:    ${SCAN_INTERVAL:-300}
+      MISS_THRESHOLD:   ${MISS_THRESHOLD:-2}
+      MAX_OCR_ATTEMPTS: ${MAX_OCR_ATTEMPTS:-5}
     volumes:
       - ${CORPUS_PATH}:/corpus:ro
     networks:
@@ -120,8 +122,9 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB:-scriptorium}
       REDIS_URL:    redis://:${REDIS_PASSWORD}@redis:6379/0
-      CORPUS_ROOT:  /corpus
-      OCR_ENGINE:   ${OCR_ENGINE:-tesseract}
+      CORPUS_ROOT:      /corpus
+      OCR_ENGINE:       ${OCR_ENGINE:-tesseract}
+      MAX_OCR_ATTEMPTS: ${MAX_OCR_ATTEMPTS:-5}
     volumes:
       - ${CORPUS_PATH}:/corpus:ro
     networks:

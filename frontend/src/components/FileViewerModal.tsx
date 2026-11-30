@@ -93,15 +93,15 @@ function PdfJsPage({ pdf, pageNum, scale }: { pdf: any; pageNum: number; scale: 
   }, [pdf, pageNum, scale])
 
   return (
-    <div className="flex flex-col items-center justify-center p-2 border-b border-slate-700 last:border-b-0 w-full min-h-[300px] relative bg-slate-800">
+    <div className="flex flex-col items-center justify-center p-2 border-b border-neutral-700 last:border-b-0 w-full min-h-[300px] relative bg-neutral-800">
       {loading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-800 text-slate-400 text-xs">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-neutral-800 text-neutral-400 text-xs">
           <Loader2 size={16} className="animate-spin text-indigo-500" />
           <span>Loading Page {pageNum}…</span>
         </div>
       )}
       <canvas ref={canvasRef} className="max-w-full shadow-lg bg-white object-contain" />
-      <span className="text-[10px] text-slate-400 mt-1">Page {pageNum}</span>
+      <span className="text-[10px] text-neutral-400 mt-1">Page {pageNum}</span>
     </div>
   )
 }
@@ -184,7 +184,7 @@ function PdfJsViewer({ path }: { path: string }) {
   }
 
   return (
-    <div className="relative flex flex-col h-full bg-slate-800 overflow-hidden">
+    <div className="relative flex flex-col h-full bg-neutral-800 overflow-hidden">
       {/* Scrollable list of pages */}
       <div className="flex-1 overflow-y-auto">
         <div className="flex flex-col items-center gap-4 py-4 w-full">
@@ -194,10 +194,10 @@ function PdfJsViewer({ path }: { path: string }) {
 
       {/* Floating Zoom Control Bar (desktop only) */}
       {!isMobile && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur border border-slate-700 text-white rounded-full px-4 py-1.5 flex items-center gap-3 shadow-lg select-none z-10">
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-neutral-900/90 backdrop-blur border border-neutral-700 text-neutral-100 rounded-full px-4 py-1.5 flex items-center gap-3 shadow-lg select-none z-10">
           <button
             onClick={() => setScale(s => Math.max(0.5, s - 0.2))}
-            className="p-1 rounded-full hover:bg-slate-800 disabled:opacity-35 transition-colors"
+            className="p-1 rounded-full hover:bg-neutral-800 disabled:opacity-35 transition-colors"
             disabled={scale <= 0.5}
             title="Zoom Out"
           >
@@ -208,16 +208,16 @@ function PdfJsViewer({ path }: { path: string }) {
           </span>
           <button
             onClick={() => setScale(s => Math.min(3.0, s + 0.2))}
-            className="p-1 rounded-full hover:bg-slate-800 disabled:opacity-35 transition-colors"
+            className="p-1 rounded-full hover:bg-neutral-800 disabled:opacity-35 transition-colors"
             disabled={scale >= 3.0}
             title="Zoom In"
           >
             <ZoomIn size={16} />
           </button>
-          <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
+          <div className="w-[1px] h-4 bg-neutral-700 mx-0.5" />
           <button
             onClick={() => setScale(2.0)}
-            className="text-xs px-2 py-0.5 rounded hover:bg-slate-800 transition-colors font-medium"
+            className="text-xs px-2 py-0.5 rounded hover:bg-neutral-800 transition-colors font-medium"
             title="Reset Zoom"
           >
             Reset
@@ -230,7 +230,7 @@ function PdfJsViewer({ path }: { path: string }) {
 
 function ImageViewer({ path }: { path: string }) {
   return (
-    <div className="w-full h-full flex items-center justify-center bg-slate-950 p-4">
+    <div className="w-full h-full flex items-center justify-center bg-neutral-950 p-4">
       <img src={viewUrl(path)} alt={path} className="max-w-full max-h-full object-contain" />
     </div>
   )

@@ -49,14 +49,13 @@ export default function SearchPage() {
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
           placeholder="Search documents… (phrases, AND/OR, -exclusions, partial words)"
-          className="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-300 bg-white shadow-sm text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition"
+          className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 bg-white shadow-sm text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition [&::-webkit-search-cancel-button]:hidden"
           autoFocus
         />
         {isLoading && (
-          <Loader2
-            size={16}
-            className="absolute right-4 top-1/2 -translate-y-1/2 text-indigo-500 animate-spin"
-          />
+          <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center">
+            <Loader2 size={16} className="text-indigo-500 animate-spin" />
+          </div>
         )}
       </div>
 

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS documents (
     status           TEXT        NOT NULL DEFAULT 'pending'
                          CHECK (status IN ('pending','processing','done','error')),
     error_detail     TEXT,
+    error_count      INTEGER     NOT NULL DEFAULT 0,     -- consecutive failed OCR attempts
     miss_count       INTEGER     NOT NULL DEFAULT 0,     -- consecutive scan misses
     last_seen        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     ocr_completed_at TIMESTAMPTZ,
@@ -74,3 +75,17 @@ DROP TRIGGER IF EXISTS trg_documents_updated_at ON documents;
 CREATE TRIGGER trg_documents_updated_at
     BEFORE UPDATE ON documents
     FOR EACH ROW EXECUTE FUNCTION _set_updated_at();
+
+-- ─── excluded_files (blocklist) ───────────────────────────────────────────────
+-- Files that failed OCR MAX_OCR_ATTEMPTS times or were manually excluded from
+-- the /status page. Scanner skips these paths; manageable via /admin.
+CREATE TABLE IF NOT EXISTS excluded_files (
+    id          BIGSERIAL   PRIMARY KEY,
+    path        TEXT        UNIQUE NOT NULL,
+    reason      TEXT,
+    error_count INTEGER     NOT NULL DEFAULT 0,
+    auto_added  BOOLEAN     NOT NULL DEFAULT FALSE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_excluded_files_path ON excluded_files (path);

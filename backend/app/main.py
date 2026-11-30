@@ -1,16 +1,26 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .auth import login
+from .auth import login, verify_token
+from .database import ensure_schema
 from .routers import admin, browse, extractions, files, search, status
 
-app = FastAPI(title="Scriptorium", docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await ensure_schema()
+    yield
+
+
+app = FastAPI(title="Scriptorium", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 # ─── Auth ─────────────────────────────────────────────────────────────────────
 app.add_api_route("/api/auth/login", login, methods=["POST"], tags=["auth"])
+app.add_api_route("/api/auth/verify", verify_token, methods=["GET"], tags=["auth"])
 
 # ─── API routers ──────────────────────────────────────────────────────────────
 app.include_router(search.router)
