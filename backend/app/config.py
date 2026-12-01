@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     corpus_root: str = "/corpus"
     preserve_catalog: bool = True
     max_ocr_attempts: int = 5
-    search_cache_ttl_seconds: int = 21600  # 6 hours; invalidated immediately on corpus changes
+    search_cache_ttl_days: int = 30  # 0 = persistent (no expiry); invalidated on corpus changes
     ui_username: str
     ui_password: str
     secret_key: str

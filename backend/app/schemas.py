@@ -140,3 +140,14 @@ class UnexcludeRequest(BaseModel):
 class UnexcludeResponse(BaseModel):
     removed: int
     matched: int = 0
+
+
+class CacheStatsResponse(BaseModel):
+    entries: int
+    version: int
+    ttl_days: int
+
+
+class CacheResetResponse(BaseModel):
+    cleared: int
+    version: int

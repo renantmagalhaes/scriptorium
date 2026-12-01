@@ -137,9 +137,21 @@ def _record_failure(db, cur, doc_id: int, rel_path: str, prev_error_count: int, 
 
 def _bump_search_version(rdb: redis.Redis) -> None:
     try:
-        rdb.incr(SEARCH_VERSION_KEY)
+        new_ver = rdb.incr(SEARCH_VERSION_KEY)
+        current_prefix = f"scriptorium:search:v{new_ver}:"
+        cursor = 0
+        while True:
+            cursor, keys = rdb.scan(cursor=cursor, match="scriptorium:search:v*:*", count=500)
+            stale = [
+                k for k in keys
+                if k != SEARCH_VERSION_KEY and not k.startswith(current_prefix)
+            ]
+            if stale:
+                rdb.unlink(*stale)
+            if cursor == 0:
+                break
     except Exception as e:
-        log.warning("Failed to bump search cache version: %s", e)
+        log.warning("Failed to bump/clean search cache version: %s", e)
 
 
 # ─── Job processing ───────────────────────────────────────────────────────────

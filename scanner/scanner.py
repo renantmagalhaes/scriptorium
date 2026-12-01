@@ -425,9 +425,21 @@ def _run_scan(db, rdb: redis.Redis) -> None:
     db.commit()
     if purged > 0:
         try:
-            rdb.incr("scriptorium:search:version")
+            new_ver = rdb.incr("scriptorium:search:version")
+            current_prefix = f"scriptorium:search:v{new_ver}:"
+            cursor = 0
+            while True:
+                cursor, keys = rdb.scan(cursor=cursor, match="scriptorium:search:v*:*", count=500)
+                stale = [
+                    k for k in keys
+                    if k != "scriptorium:search:version" and not k.startswith(current_prefix)
+                ]
+                if stale:
+                    rdb.unlink(*stale)
+                if cursor == 0:
+                    break
         except Exception as e:
-            log.warning("Failed to bump search cache version after purge: %s", e)
+            log.warning("Failed to bump/clean search cache version after purge: %s", e)
     log.info("Deletion reconciliation — purged: %d, miss_count bumped: %d", purged, bumped)
 
 

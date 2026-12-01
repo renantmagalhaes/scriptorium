@@ -217,6 +217,18 @@ export const fetchOrphans = () =>
 export const purgeOrphans = (ids: number[]) =>
   api.post<{ deleted: number }>('/admin/purge', { ids }).then(r => r.data)
 
+export interface CacheStats {
+  entries: number
+  version: number
+  ttl_days: number
+}
+
+export const fetchCacheStats = () =>
+  api.get<CacheStats>('/admin/cache/stats').then(r => r.data)
+
+export const resetSearchCache = () =>
+  api.post<{ cleared: number; version: number }>('/admin/cache/reset').then(r => r.data)
+
 export const fetchExclusionsSummary = () =>
   api.get<ExcludedSummaryResponse>('/admin/exclusions/summary').then(r => r.data)
 

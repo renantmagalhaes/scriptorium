@@ -8,11 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from ..auth import get_current_user
-from ..cache import bump_search_version
+from ..cache import bump_search_version, get_search_cache_stats, reset_search_cache
 from ..config import settings
 from ..database import get_db
 from ..schemas import (
     AdminSettings,
+    CacheResetResponse,
+    CacheStatsResponse,
     ExcludedFileEntry,
     ExcludedFilesResponse,
     ExcludedSummaryResponse,
@@ -332,3 +334,15 @@ async def remove_exclusions(
             await r.lpush("scan_trigger", "1")
 
     return UnexcludeResponse(removed=removed_count, matched=removed_count)
+
+
+@router.get("/cache/stats", response_model=CacheStatsResponse)
+async def cache_stats(_: str = Depends(get_current_user)):
+    stats = await get_search_cache_stats()
+    return CacheStatsResponse(**stats)
+
+
+@router.post("/cache/reset", response_model=CacheResetResponse)
+async def cache_reset(_: str = Depends(get_current_user)):
+    cleared, version = await reset_search_cache()
+    return CacheResetResponse(cleared=cleared, version=version)

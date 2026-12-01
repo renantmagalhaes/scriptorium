@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  DatabaseZap,
   FileX,
   Loader2,
   RefreshCw,
@@ -21,11 +22,13 @@ import {
 } from 'lucide-react'
 import {
   fetchAdminSettings,
+  fetchCacheStats,
   fetchExclusions,
   fetchExclusionsSummary,
   fetchOrphans,
   purgeOrphans,
   removeExclusions,
+  resetSearchCache,
   retryFailedJobs,
   triggerScan,
 } from '../api/client'
@@ -652,6 +655,7 @@ function ExclusionListTab() {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function AdminPage() {
+  const queryClient = useQueryClient()
   const [activeTab, setActiveTab]   = useState<AdminTab>('maintenance')
   const [syncing, setSyncing]       = useState(false)
   const [syncDone, setSyncDone]     = useState(false)
@@ -664,6 +668,9 @@ export default function AdminPage() {
   const [deleted, setDeleted]       = useState<number | null>(null)
   const [retrying, setRetrying]     = useState(false)
   const [retryResult, setRetryResult] = useState<number | null>(null)
+  const [resettingCache, setResettingCache] = useState(false)
+  const [cacheResetResult, setCacheResetResult] = useState<number | null>(null)
+  const [cacheResetError, setCacheResetError] = useState<string | null>(null)
 
   const { data: settings } = useQuery({
     queryKey: ['admin-settings'],
@@ -674,6 +681,30 @@ export default function AdminPage() {
     queryKey: ['admin-exclusions-summary'],
     queryFn: fetchExclusionsSummary,
   })
+
+  const { data: cacheStats } = useQuery({
+    queryKey: ['admin-cache-stats'],
+    queryFn: fetchCacheStats,
+  })
+
+  async function handleResetCache() {
+    setResettingCache(true)
+    setCacheResetResult(null)
+    setCacheResetError(null)
+    try {
+      const res = await resetSearchCache()
+      setCacheResetResult(res.cleared)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-cache-stats'] }),
+        queryClient.invalidateQueries({ queryKey: ['search'] }),
+      ])
+      setTimeout(() => setCacheResetResult(null), 5000)
+    } catch {
+      setCacheResetError('Failed to reset search cache — please try again.')
+    } finally {
+      setResettingCache(false)
+    }
+  }
 
   async function handleRetryFailed() {
     setRetrying(true)
@@ -884,6 +915,54 @@ export default function AdminPage() {
               <div className="px-5 pb-4">
                 <p className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
                   Re-queued {retryResult} failed job{retryResult !== 1 ? 's' : ''} successfully.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Search cache */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm">
+            <div className="px-5 py-4 flex items-center justify-between gap-4">
+              <div>
+                <p className="font-semibold text-slate-800 text-sm flex items-center gap-2">
+                  <DatabaseZap size={15} className="text-slate-400" />
+                  Search cache
+                  {cacheStats && (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium">
+                      {cacheStats.entries.toLocaleString()} cached ·{' '}
+                      {cacheStats.ttl_days === 0
+                        ? 'Persistent'
+                        : `TTL ${cacheStats.ttl_days}d`}
+                    </span>
+                  )}
+                </p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Clear all cached search responses in Redis. Cache also resets automatically when files are indexed, edited, or purged.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetCache}
+                disabled={resettingCache}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm bg-slate-800 text-white hover:bg-slate-700 transition-colors font-medium disabled:opacity-50 shrink-0"
+              >
+                {resettingCache
+                  ? <Loader2 size={14} className="animate-spin" />
+                  : <Trash2 size={14} />}
+                {resettingCache ? 'Clearing…' : 'Reset cache'}
+              </button>
+            </div>
+            {cacheResetError && (
+              <div className="px-5 pb-4">
+                <p className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+                  {cacheResetError}
+                </p>
+              </div>
+            )}
+            {cacheResetResult !== null && (
+              <div className="px-5 pb-4">
+                <p className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+                  Cleared {cacheResetResult.toLocaleString()} cached search entr{cacheResetResult === 1 ? 'y' : 'ies'}.
                 </p>
               </div>
             )}
