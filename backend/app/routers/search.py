@@ -53,6 +53,43 @@ async def search(
 
     offset = (page - 1) * limit
 
+    # Fuzzy (word-similarity) path: enabled only as fallback for single-word queries >= 4 chars.
+    _q_words = q.split()
+    _do_fuzzy = (
+        len(_q_words) == 1
+        and len(_q_words[0]) >= 4
+        and not _q_words[0].isdigit()  # digit-only queries use the digits path instead
+    )
+
+    # Digits path: for purely-numeric queries (digits + common separators only),
+    # strip all non-digit chars from both query and text before matching.
+    # Backed by idx_extractions_digits_trgm (GIN gin_trgm_ops).
+    _q_digits = re.sub(r'[^\d]', '', q)
+    _do_digits = bool(re.fullmatch(r'[\d\s\-\.\/]+', q.strip())) and len(_q_digits) >= 4
+    _digits_where = (
+        "OR regexp_replace(e.text, '[^0-9]', '', 'g') LIKE '%' || :q_digits || '%'"
+        if _do_digits else ""
+    )
+    _digits_rank = (
+        ", CASE WHEN regexp_replace(e.text, '[^0-9]', '', 'g') LIKE '%' || :q_digits || '%'"
+        " THEN 0.25 ELSE 0 END"
+        if _do_digits else ""
+    )
+    _digits_match_when = (
+        "WHEN regexp_replace(e.text, '[^0-9]', '', 'g') LIKE '%' || :q_digits || '%' THEN 'digits'"
+        if _do_digits else ""
+    )
+
+    _QUERY_CTES = """
+        eng_q AS (
+            SELECT websearch_to_tsquery('english', :q) AS tsq
+        ),
+        pfx_q AS (
+            SELECT to_tsquery('simple', string_agg(lexeme || ':*', ' & ')) AS tsq
+            FROM   (SELECT lexeme FROM unnest(to_tsvector('simple', :q))) _lex
+        )
+    """
+
     def _build_queries(include_fuzzy: bool):
         fuzzy_where = "OR e.text %> :q" if include_fuzzy else ""
         fuzzy_rank = (
