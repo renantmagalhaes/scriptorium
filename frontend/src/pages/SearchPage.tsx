@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { type FormEvent, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Loader2, SearchIcon } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Loader2, SearchIcon, X } from 'lucide-react'
 import { searchDocs } from '../api/client'
 import FileViewerModal from '../components/FileViewerModal'
 import ResultCard from '../components/ResultCard'
@@ -10,28 +10,45 @@ const LIMIT = 20
 export default function SearchPage() {
   const [inputValue, setInputValue] = useState('')
   const [query, setQuery] = useState('')
+  const [tooShort, setTooShort] = useState(false)
   const [page, setPage] = useState(1)
   const [viewerFile, setViewerFile] = useState<{ path: string; docId?: number } | null>(null)
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Debounce: fire search 350 ms after the user stops typing.
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => {
-      setQuery(inputValue.trim())
-      setPage(1)
-    }, 350)
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
-    }
-  }, [inputValue])
-
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: ['search', query, page],
     queryFn: ({ signal }) => searchDocs(query, page, LIMIT, signal),
     enabled: query.length >= 2,
     staleTime: 30_000,
   })
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault()
+    const trimmed = inputValue.trim()
+    if (!trimmed) {
+      setTooShort(false)
+      setQuery('')
+      setPage(1)
+      return
+    }
+    if (trimmed.length < 2) {
+      setTooShort(true)
+      return
+    }
+    setTooShort(false)
+    if (trimmed === query && page === 1) {
+      refetch()
+    } else {
+      setQuery(trimmed)
+      setPage(1)
+    }
+  }
+
+  function handleClear() {
+    setInputValue('')
+    setQuery('')
+    setTooShort(false)
+    setPage(1)
+  }
 
   const totalPages = data ? Math.ceil(data.total / LIMIT) : 0
 
@@ -39,37 +56,66 @@ export default function SearchPage() {
     <>
     <div className="flex flex-col gap-6">
       {/* ── Search bar ────────────────────────────────────────────────── */}
-      <div className="relative">
-        <SearchIcon
-          size={18}
-          className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-        />
-        <input
-          type="search"
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          placeholder="Search documents… (phrases, AND/OR, -exclusions, partial words)"
-          className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 bg-white shadow-sm text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition [&::-webkit-search-cancel-button]:hidden"
-          autoFocus
-        />
-        {isLoading && (
-          <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center">
-            <Loader2 size={16} className="text-indigo-500 animate-spin" />
+      <form onSubmit={handleSubmit} className="flex flex-col gap-1.5">
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <SearchIcon
+              size={18}
+              className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+            />
+            <input
+              type="search"
+              value={inputValue}
+              onChange={(e) => {
+                setInputValue(e.target.value)
+                if (tooShort) setTooShort(false)
+              }}
+              placeholder="Search documents… (phrases, AND/OR, -exclusions, partial words)"
+              className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 bg-white shadow-sm text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition [&::-webkit-search-cancel-button]:hidden"
+              autoFocus
+            />
+            {isFetching ? (
+              <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center">
+                <Loader2 size={16} className="text-indigo-500 animate-spin" />
+              </div>
+            ) : inputValue ? (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors"
+                title="Clear search"
+              >
+                <X size={16} />
+              </button>
+            ) : null}
           </div>
+          <button
+            type="submit"
+            disabled={!inputValue.trim() || isFetching}
+            className="flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-semibold shadow-sm transition-colors shrink-0"
+          >
+            <SearchIcon size={16} />
+            <span className="hidden sm:inline">Search</span>
+          </button>
+        </div>
+        {tooShort && (
+          <p className="text-xs text-amber-500 px-1">
+            Enter at least 2 characters to search.
+          </p>
         )}
-      </div>
+      </form>
 
       {/* ── Results ───────────────────────────────────────────────────── */}
       {!query && (
         <div className="text-center py-20 text-slate-400 select-none">
           <SearchIcon size={40} className="mx-auto mb-3 opacity-30" />
-          <p className="text-base">Type to search across your documents</p>
-          <p className="text-sm mt-1 opacity-75">Start typing — search fires after 2 characters</p>
+          <p className="text-base">Search across your documents</p>
+          <p className="text-sm mt-1 opacity-75">Press Enter or click Search to run a query</p>
         </div>
       )}
 
       {query && isError && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-sm text-red-700">
+        <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 text-sm text-red-500">
           Search failed — please try again.
         </div>
       )}
